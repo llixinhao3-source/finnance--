@@ -17,6 +17,12 @@ export default function App() {
   // 动态主题色 - 根据templateId或keyword推断
   const [themeColor, setThemeColor] = useState(getThemeColor('professional'));
 
+  // 初始化API Key（从localStorage读取，设置到window全局变量供各模块使用）
+  useEffect(() => {
+    window.__DEEPSEEK_KEY = localStorage.getItem('deepseek_api_key') || '';
+    window.__GRSAI_KEY = localStorage.getItem('grsai_api_key') || '';
+  }, []);
+
   // 当templateId变化时，更新全局主题色
   useEffect(() => {
     if (templateId) {

@@ -2,7 +2,7 @@ import { useState } from 'react';
 import {
   ArrowLeft, FileText, ChevronRight, ChevronDown,
   Download, Eye, RotateCcw, Check, Loader2,
-  Plus, Trash2, Edit3, Image, ArrowUp, ArrowDown, X, Presentation
+  Plus, Trash2, Edit3, Image, ArrowUp, ArrowDown, X, Presentation, Settings
 } from 'lucide-react';
 import { generateOutline } from '../data/socraticQuestions';
 import { generatePlanContent } from '../utils/planGenerator';
@@ -404,6 +404,14 @@ export default function PlanWorkspace({ answers, templateId, templateBgImage, on
               {isExportingPPT ? <Loader2 className="w-4 h-4 animate-spin" /> : <Presentation className="w-4 h-4" />}
               {isExportingPPT ? '生成中...' : '导出PPT'}
             </button>
+            <button
+              onClick={() => setShowSettings(true)}
+              className="flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-medium transition-all hover:opacity-80"
+              style={{ background: '#f5f5f7', color: '#1d1d1f' }}
+            >
+              <Settings className="w-4 h-4" />
+              设置
+            </button>
           </div>
         </div>
       </header>
@@ -687,6 +695,19 @@ function PreviewMode({ content, outline, images, tpl, answers, templateBgImage, 
   const [userIdea, setUserIdea] = useState('');
   const [isRegenLoading, setIsRegenLoading] = useState(false);
 
+  // API Key设置弹窗状态
+  const [showSettings, setShowSettings] = useState(false);
+  const [settingsDeepseekKey, setSettingsDeepseekKey] = useState(() => localStorage.getItem('deepseek_api_key') || '');
+  const [settingsGrsaiKey, setSettingsGrsaiKey] = useState(() => localStorage.getItem('grsai_api_key') || '');
+
+  const handleSaveSettings = () => {
+    localStorage.setItem('deepseek_api_key', settingsDeepseekKey);
+    localStorage.setItem('grsai_api_key', settingsGrsaiKey);
+    window.__DEEPSEEK_KEY = settingsDeepseekKey;
+    window.__GRSAI_KEY = settingsGrsaiKey;
+    setShowSettings(false);
+  };
+
   const handleStartEdit = (id) => {
     setEditingId(id);
     setEditText(content[id] || '');
@@ -714,7 +735,7 @@ function PreviewMode({ content, outline, images, tpl, answers, templateBgImage, 
     setShowRegenModal(true);
   };
 
-  // 确认AI重新生成 - 调用DeepSeek API
+  // 确认AI重新生成 - 直接调用DeepSeek API（兼容GitHub Pages无后端场景）
   const handleConfirmRegenerate = async () => {
     if (!regenTargetId) return;
     setIsRegenLoading(true);
@@ -723,24 +744,59 @@ function PreviewMode({ content, outline, images, tpl, answers, templateBgImage, 
       const keyword = answers?.detectedKeyword || answers?.rawInput || '';
       const themeTitle = answers?.themeTitle || '';
       const currentContent = content[regenTargetId] || '';
-      const res = await fetch('http://localhost:8000/api/regenerate-section', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          section_id: regenTargetId,
-          section_title: regenTargetTitle,
-          current_content: currentContent,
-          user_idea: userIdea,
-          keyword,
-          theme_title: themeTitle,
-        }),
-      });
-      const data = await res.json();
-      if (data.content && onContentChange) {
-        onContentChange(prev => ({ ...prev, [regenTargetId]: data.content }));
+
+      // 优先尝试后端代理，失败则直接调用DeepSeek API
+      let newContent = '';
+      try {
+        const res = await fetch('http://localhost:8000/api/regenerate-section', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            section_id: regenTargetId,
+            section_title: regenTargetTitle,
+            current_content: currentContent,
+            user_idea: userIdea,
+            keyword,
+            theme_title: themeTitle,
+          }),
+        });
+        const data = await res.json();
+        if (data.content) newContent = data.content;
+      } catch {
+        // 后端不可用，直接调用DeepSeek API
+        const apiKey = window.__DEEPSEEK_KEY || '';
+        if (!apiKey) {
+          alert('AI重新生成需要配置DeepSeek API Key，请在页面底部的设置中输入');
+          setIsRegenLoading(false);
+          setRegeneratingId(null);
+          setShowRegenModal(false);
+          return;
+        }
+        const res = await fetch('https://api.deepseek.com/v1/chat/completions', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + apiKey },
+          body: JSON.stringify({
+            model: 'deepseek-chat',
+            messages: [
+              { role: 'system', content: '你是数字营销方案撰写专家。请根据用户想法重新生成指定章节内容。要求：1.不要使用Markdown格式 2.不要使用分隔符如——或| 3.内容要紧扣营销主线，立意高远 4.语言自然流畅，不要有AI味道 5.直接输出正文内容' },
+              { role: 'user', content: '营销主线：' + themeTitle + '\n关键词：' + keyword + '\n章节：' + regenTargetTitle + '\n当前内容：' + currentContent.slice(0, 500) + '\n用户想法：' + userIdea },
+            ],
+            temperature: 0.8,
+            max_tokens: 2000,
+          }),
+        });
+        const data = await res.json();
+        if (data.choices && data.choices[0]) {
+          newContent = data.choices[0].message.content;
+        }
+      }
+
+      if (newContent && onContentChange) {
+        onContentChange(prev => ({ ...prev, [regenTargetId]: newContent }));
       }
     } catch (err) {
       console.error('AI regeneration failed:', err);
+      alert('AI重新生成失败：' + (err.message || '请检查网络连接'));
     }
     setIsRegenLoading(false);
     setRegeneratingId(null);
@@ -892,6 +948,53 @@ function PreviewMode({ content, outline, images, tpl, answers, templateBgImage, 
                 ) : (
                   '确认生成'
                 )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* API Key设置弹窗 */}
+      {showSettings && (
+        <div className="fixed inset-0 bg-black/40 backdrop-blur-sm z-50 flex items-center justify-center">
+          <div className="bg-white rounded-2xl p-6 w-[480px] shadow-2xl">
+            <h3 className="font-bold text-[#1d1d1f] mb-1 text-lg">API Key 设置</h3>
+            <p className="text-sm text-[#86868b] mb-4">配置API Key后，AI重新生成和图片生成功能可在无后端时使用</p>
+            <div className="mb-4">
+              <label className="block text-sm font-medium text-[#1d1d1f] mb-1">DeepSeek API Key</label>
+              <input
+                type="password"
+                value={settingsDeepseekKey}
+                onChange={(e) => setSettingsDeepseekKey(e.target.value)}
+                placeholder="sk-..."
+                className="w-full px-4 py-2.5 border border-gray-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-blue-300"
+              />
+              <p className="text-xs text-[#86868b] mt-1">用于AI重新生成文字功能</p>
+            </div>
+            <div className="mb-4">
+              <label className="block text-sm font-medium text-[#1d1d1f] mb-1">GRSAI API Key</label>
+              <input
+                type="password"
+                value={settingsGrsaiKey}
+                onChange={(e) => setSettingsGrsaiKey(e.target.value)}
+                placeholder="sk-..."
+                className="w-full px-4 py-2.5 border border-gray-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-blue-300"
+              />
+              <p className="text-xs text-[#86868b] mt-1">用于图片生成功能</p>
+            </div>
+            <div className="flex gap-3">
+              <button
+                onClick={() => setShowSettings(false)}
+                className="flex-1 py-2.5 text-sm bg-gray-100 text-[#1d1d1f] rounded-xl hover:bg-gray-200 transition-colors font-medium"
+              >
+                取消
+              </button>
+              <button
+                onClick={handleSaveSettings}
+                className="flex-1 py-2.5 text-sm text-white rounded-xl hover:opacity-90 transition-all font-medium"
+                style={{ background: '#0071e3' }}
+              >
+                保存
               </button>
             </div>
           </div>

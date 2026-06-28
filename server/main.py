@@ -33,7 +33,7 @@ app.add_middleware(
 )
 
 # grsai 图片生成配置
-GRSAI_API_KEY = "sk-7a3ef6f9d12e41b1b3a2d00ecf739959"
+GRSAI_API_KEY = os.environ.get("GRSAI_API_KEY", "")
 GRSAI_API_URL = "https://grsai.dakka.com.cn/v1/draw/completions"
 GRSAI_RESULT_URL = "https://grsai.dakka.com.cn/v1/draw/result"
 
@@ -192,7 +192,7 @@ async def health():
 
 
 # DeepSeek API配置
-DEEPSEEK_API_KEY = "sk-679e767cdf13471c83c95a3abfcd475e"
+DEEPSEEK_API_KEY = os.environ.get("DEEPSEEK_API_KEY", "")
 DEEPSEEK_API_URL = "https://api.deepseek.com/v1/chat/completions"
 
 

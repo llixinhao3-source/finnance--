@@ -1,7 +1,11 @@
-// 图片生成器 - 通过后端代理请求 text_to_image API，避免浏览器CORS问题
+// 图片生成器 - 支持后端代理和前端直连两种模式
+// GitHub Pages部署时自动使用前端直连模式
 
 // 后端代理地址
-const API_BASE = 'http://localhost:8000/api/generate-image';
+const API_BASE_PROXY = 'http://localhost:8000/api/generate-image';
+// grsai直连地址
+const GRSAI_API_URL = 'https://grsai.dakka.com.cn/v1/draw/completions';
+const GRSAI_RESULT_URL = 'https://grsai.dakka.com.cn/v1/draw/result';
 
 // 章节对应的图片生成prompt模板 - 每个都高度差异化
 const SECTION_PROMPTS = {
@@ -55,48 +59,88 @@ function blobToDataUrl(blob) {
 }
 
 /**
+ * 检测后端是否可用
+ */
+async function isBackendAvailable() {
+  try {
+    const res = await fetch('http://localhost:8000/api/health', { signal: AbortSignal.timeout(2000) });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 通过grsai直连模式生成图片（前端直接调用，用于GitHub Pages）
+ */
+async function generateImageDirect(prompt, size) {
+  const apiKey = window.__GRSAI_KEY || '';
+  if (!apiKey) throw new Error('no_api_key');
+
+  // 提交生成任务
+  const submitRes = await fetch(GRSAI_API_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + apiKey },
+    body: JSON.stringify({ prompt, image_size: size, webHook: -1 }),
+  });
+  const submitData = await submitRes.json();
+  const taskId = submitData.id || submitData.task_id || submitData.data?.id;
+  if (!taskId) throw new Error('No task ID returned');
+
+  // 轮询结果
+  for (let i = 0; i < 60; i++) {
+    await new Promise(r => setTimeout(r, 3000));
+    const resultRes = await fetch(GRSAI_RESULT_URL + '?id=' + taskId, {
+      headers: { 'Authorization': 'Bearer ' + apiKey },
+    });
+    const resultData = await resultRes.json();
+    if (resultData.data && resultData.data[0] && resultData.data[0].url) {
+      const imgUrl = resultData.data[0].url;
+      const imgRes = await fetch(imgUrl);
+      const blob = await imgRes.blob();
+      return await blobToDataUrl(blob);
+    }
+  }
+  throw new Error('Image generation timeout');
+}
+
+/**
  * 生成单个章节的唯一配图
- * 通过后端代理请求grsai gpt-image-2，避免浏览器CORS问题
- * 注意：图片生成需要约30-60秒，请确保前端有加载提示
- * 直接返回 data URL，确保 PDF 导出和 DOM 显示都能直接使用
  */
 export async function generateSectionImage(prompt, size = 'landscape_4_3') {
   const uniqueId = Date.now() + '_' + Math.random().toString(36).slice(2, 8);
   const uniquePrompt = `${prompt}, variation ${uniqueId}`;
 
-  const url = `${API_BASE}?prompt=${encodeURIComponent(uniquePrompt)}&image_size=${size}`;
-
   try {
-    // grsai gpt-image-2 需要较长时间（30-90秒），设置较长超时
+    // 优先尝试后端代理
+    const url = `${API_BASE_PROXY}?prompt=${encodeURIComponent(uniquePrompt)}&image_size=${size}`;
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 180000); // 3分钟超时
-
+    const timeout = setTimeout(() => controller.abort(), 180000);
     const response = await fetch(url, { signal: controller.signal });
     clearTimeout(timeout);
 
-    if (!response.ok) {
-      const text = await response.text().catch(() => '');
-      throw new Error(`Image fetch failed: ${response.status} ${text}`);
+    if (response.ok) {
+      const blob = await response.blob();
+      if (blob.type && blob.type.includes('json')) {
+        const text = await blob.text();
+        const errorData = JSON.parse(text);
+        throw new Error(errorData.error || 'Image generation failed');
+      }
+      return await blobToDataUrl(blob);
     }
-
-    const blob = await response.blob();
-
-    // 检查返回的是否是错误JSON而非图片
-    if (blob.type && blob.type.includes('json')) {
-      const text = await blob.text();
-      const errorData = JSON.parse(text);
-      throw new Error(errorData.error || 'Image generation failed');
+    throw new Error('Backend unavailable');
+  } catch (proxyErr) {
+    // 后端不可用，尝试直连
+    try {
+      return await generateImageDirect(uniquePrompt, size);
+    } catch (directErr) {
+      if (directErr.message === 'no_api_key') {
+        console.warn('Image generation requires API key configuration');
+      } else {
+        console.error('Direct image generation failed:', directErr);
+      }
+      return null;
     }
-
-    const dataUrl = await blobToDataUrl(blob);
-    return dataUrl;
-  } catch (err) {
-    if (err.name === 'AbortError') {
-      console.error('Image generation timed out (180s)');
-    } else {
-      console.error('Image generation failed:', err);
-    }
-    return null;
   }
 }
 
